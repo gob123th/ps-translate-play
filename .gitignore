@@ -14,3 +14,5 @@ dist/
 # broken symlinks from the upstream copy (Switch / SwiftPM only, unused on Android)
 third_party/chiaki-ng/switch/res/
 third_party/chiaki-ng/third-party/nanopb/spm_headers/
+# Gradle wrappers of unused third-party sample apps (fail CI wrapper validation)
+third_party/**/gradle-wrapper.jar
