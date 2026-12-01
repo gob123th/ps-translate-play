@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PSTranslatePlay TV</title>
+<!--
+  PSTranslatePlay: drawn by the VI Translator TV app (Google TV / Android TV) as a transparent
+  layer over the console's HDMI picture. Subtitles come from this phone as Server-Sent Events
+  (/events, CouchSubs' protocol). Two lines are kept on screen so fast dialogue stays readable:
+  the newest one large, the one before it smaller and dimmer.
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body { font-family: "Noto Sans Thai", "Noto Sans Thai UI", "Sarabun", "Roboto", sans-serif; }
+  #wrap {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    width: 86vw; display: flex; flex-direction: column; align-items: center; gap: 0.35vw;
+    transition: opacity .25s ease;
+  }
+  .line {
+    max-width: 100%; box-sizing: border-box; text-align: center; color: #fff;
+    padding: .25em .7em .3em; border-radius: .35em; line-height: 1.38;
+    text-shadow: 0 0 .12em #000, 0 0 .12em #000;
+    white-space: pre-line; word-break: break-word;
+  }
+  #prev { opacity: .72; font-weight: 500; }
+  #cur { font-weight: 600; }
+  .speaker { color: #FFC74D; font-weight: 700; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="prev" class="line hidden"></div>
+  <div id="cur" class="line hidden"></div>
+</div>
+<script>
+(function () {
+  var wrap = document.getElementById('wrap');
+  var prevEl = document.getElementById('prev');
+  var curEl = document.getElementById('cur');
+  var style = { fontSize: 46, background: 72, bold: false, textColor: 'white', placement: 'cover', bottomPercent: 7 };
+  var box = null;
+  var cur = '', prev = '';
+  var hideTimer = null, clearTimer = null;
+
+  function alive() { try { if (window.VITTV) window.VITTV.alive(); } catch (e) {} }
+
+  function esc(s) { return s.replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }); }
+
+  // "LAMAR: ..." keeps the speaker name in its own colour: same palette and hash as SpeakerColors.kt.
+  var PALETTE = ['#FFC74D', '#5CD3FF', '#FF7AA8', '#7CE38B', '#C49BFF', '#FF9A5C', '#4DE0D0', '#F2E85C'];
+  function hash(name) {
+    var h = 0, s = name.toLowerCase();
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 2147483647;
+    return h;
+  }
+  var SPEAKER = (function () {
+    try { return new RegExp("^(\\p{Lu}[\\p{L}0-9.'\\- ]{0,22}):\\s+([\\s\\S]+)$", 'u'); }
+    catch (e) { return /^([A-Z][A-Za-z0-9.'\- ]{0,22}):\s+([\s\S]+)$/; }
+  })();
+  function html(text) {
+    var m = SPEAKER.exec(text);
+    if (!m) return esc(text);
+    var words = m[1].trim().split(/\s+/).length;
+    if (words > 3) return esc(text);
+    var color = PALETTE[hash(m[1].trim()) % PALETTE.length];
+    return '<span class="speaker" style="color:' + color + '">' + esc(m[1].trim()) + ':</span> ' + esc(m[2]);
+  }
+
+  function applyStyle() {
+    var size = style.fontSize / 1920 * 100; // px on a 1080p screen → vw
+    var bg = 'rgba(0,0,0,' + (Math.max(0, Math.min(100, style.background)) / 100) + ')';
+    var color = style.textColor === 'yellow' ? '#FFE066' : '#FFFFFF';
+    curEl.style.fontSize = size + 'vw';
+    prevEl.style.fontSize = (size * 0.74) + 'vw';
+    [curEl, prevEl].forEach(function (el) { el.style.background = bg; el.style.color = color; });
+    curEl.style.fontWeight = style.bold ? '700' : '600';
+    place();
+  }
+
+  // Over (or above/below) the game's own subtitle when its place is known, else near the bottom.
+  function place() {
+    wrap.style.top = ''; wrap.style.bottom = '';
+    if (box && style.placement !== 'fixed') {
+      if (style.placement === 'above') { wrap.style.bottom = ((1 - box.top) * 100 + 1) + 'vh'; return; }
+      if (style.placement === 'below') { wrap.style.top = (box.bottom * 100 + 1) + 'vh'; return; }
+      wrap.style.bottom = Math.max(2, (1 - box.bottom) * 100) + 'vh';
+      return;
+    }
+    wrap.style.bottom = (style.bottomPercent || 7) + 'vh';
+  }
+
+  function render() {
+    curEl.innerHTML = html(cur);
+    prevEl.innerHTML = html(prev);
+    curEl.classList.toggle('hidden', !cur);
+    prevEl.classList.toggle('hidden', !prev || !cur);
+    wrap.style.opacity = cur ? '1' : '0';
+  }
+
+  function onSubtitle(d) {
+    if (!d || !d.text) return;
+    clearTimeout(clearTimer);
+    if (d.box) { box = d.box; place(); }
+    if (d.replace || !cur) {
+      if (!cur) shownAt = Date.now();
+      cur = d.text;                 // a longer or corrected read of the same line
+    } else if (d.text !== cur) {
+      prev = cur; cur = d.text;     // a new line: the last one stays, smaller, above it
+      shownAt = Date.now();
+    }
+    render();
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(function () { cur = ''; prev = ''; render(); }, Math.max(3000, d.duration || 15000));
+  }
+
+  // PSTranslatePlay: how long a line needs to be read (Thai ~15 characters a second), 1.5-5 s.
+  var shownAt = 0;
+  function readingMs(text) { return Math.max(1500, Math.min(5000, 600 + (text || '').length * 65)); }
+
+  function onClear() {
+    // The game's subtitle left the screen: keep ours until it could be read to the end, counted
+    // from when it appeared (the translation comes a moment after the game's line).
+    clearTimeout(clearTimer);
+    var left = Math.max(1200, readingMs(cur) - (Date.now() - shownAt));
+    clearTimer = setTimeout(function () { cur = ''; prev = ''; render(); }, left);
+  }
+
+  // PSTranslatePlay: the phone's server restarts whenever the app does. EventSource gives up for good
+  // on some failures (readyState CLOSED), and a stream can go silent without an error; the TV app
+  // only reloads a page that once said it was alive. So the page reconnects by itself: when the
+  // stream is closed, or when nothing (not even the 15 s ping) arrived for 40 s.
+  var es = null, lastEvent = Date.now();
+  function heard() { lastEvent = Date.now(); alive(); }
+  function connect() {
+    if (es) { try { es.close(); } catch (x) {} }
+    lastEvent = Date.now();
+    es = new EventSource('/events?r=' + Date.now());
+    es.onopen = heard;
+    es.addEventListener('subtitle', function (e) { heard(); try { onSubtitle(JSON.parse(e.data)); } catch (x) {} });
+    es.addEventListener('clear', function () { heard(); onClear(); });
+    es.addEventListener('style', function (e) { heard(); try { var s = JSON.parse(e.data); for (var k in s) style[k] = s[k]; applyStyle(); } catch (x) {} });
+    es.addEventListener('ping', heard);
+    es.onerror = function () { if (es && es.readyState === 2) setTimeout(connect, 3000); };
+  }
+  setInterval(function () {
+    if (es && es.readyState === 1) alive();
+    if (Date.now() - lastEvent > 40000) connect();
+  }, 5000);
+
+  applyStyle();
+  render();
+  connect();
+})();
+</script>
+</body>
+</html>

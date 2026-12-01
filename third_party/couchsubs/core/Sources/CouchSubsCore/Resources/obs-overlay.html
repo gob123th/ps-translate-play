@@ -1,0 +1,163 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- CouchSubs OBS katmanı: OBS'de "Tarayıcı kaynağı" olarak eklenir, Türkçe altyazıyı şeffaf zemin üstünde gösterir.
+     Mac ve Windows uygulaması bu dosyayı /obs adresinden verir (aynı dosya). Adres parametreleri:
+     ?size=48 (yazı boyu, 1080p'de piksel), ?bottom=8 (alttan uzaklık, %), ?bg=60 (altyazı kutusunun koyuluğu, 0-100),
+     ?bg=green | black | magenta (tüm sayfanın zemini; şeffaflık tanımayan yayın programlarında chroma key ile silinir),
+     ?hint=1 / ?hint=0 (altyazı gelene kadar kısa "Altyazı bekleniyor" ipucu; OBS'te varsayılan kapalı, başka yerde açık). -->
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CouchSubs OBS</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  /* Yazı keskin çizilsin: gri tonlu kenar yumuşatma (renkli alt piksel yumuşatma video kaynağında kenarda renk
+     saçağı bırakır), tam piksele yuvarlanmış yazı boyu ve yarım piksele düşen kaydırma yok (bkz. #wrap). */
+  body {
+    -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+    text-rendering: geometricPrecision; font-kerning: normal;
+  }
+  #wrap {
+    position: absolute; left: 0; right: 0; bottom: 7%;
+    display: flex; justify-content: center; pointer-events: none;
+  }
+  #line {
+    max-width: 84vw; padding: 0.25em 0.6em; border-radius: 0.3em;
+    font: 600 48px/1.3 -apple-system, "Segoe UI", system-ui, sans-serif;
+    color: #fff; text-align: center; white-space: pre-line;
+    text-shadow: 0 0 0.12em #000, 0 0.06em 0.12em #000;
+    background: rgba(0, 0, 0, 0.6);
+    opacity: 0; transition: opacity 0.15s;
+  }
+  #line.on { opacity: 1; }
+  /* İngilizce altyazının yeri biliniyorsa çeviri onu örter (TV'deki "örtme" ile aynı). */
+  #line.cover { position: absolute; transform: translate(-50%, -50%); }
+  #hint {
+    position: absolute; left: 0; right: 0; bottom: 7%; text-align: center;
+    font: 600 28px/1.3 -apple-system, "Segoe UI", system-ui, sans-serif;
+    color: rgba(255, 255, 255, 0.85); text-shadow: 0 0 0.15em #000;
+    display: none;
+  }
+</style>
+</head>
+<body>
+<div id="wrap"><div id="line"></div></div>
+<div id="hint"></div>
+<script>
+(function () {
+  var wrap = document.getElementById('wrap');
+  var line = document.getElementById('line');
+  var hintBox = document.getElementById('hint');
+  var params = new URLSearchParams(location.search);
+  // Sayfa zemini (chroma key için): adla verilen renkler. Sayı verilirse eskisi gibi altyazı kutusunun koyuluğudur.
+  var PAGE_COLORS = { green: '#00FF00', black: '#000000', magenta: '#FF00FF', blue: '#0000FF' };
+  var rawBg = (params.get('bg') || '').toLowerCase();
+  var pageColor = PAGE_COLORS[rawBg] || null;
+  var fixed = { size: params.get('size'), bottom: params.get('bottom'), bg: pageColor ? null : params.get('bg') };
+  var timer = null;
+  var hintTimer = null;
+  var placement = 'cover';
+  var lastStyle = {};
+  var TEXT_COLORS = { white: '#FFFFFF', yellow: '#FFE135' };
+  var turkish = (navigator.language || 'tr').toLowerCase().indexOf('tr') === 0;
+  var TEXTS = turkish
+    ? { waiting: 'CouchSubs: altyazı bekleniyor', offline: 'CouchSubs uygulamasına bağlanılamadı' }
+    : { waiting: 'CouchSubs: waiting for subtitles', offline: 'Cannot reach the CouchSubs app' };
+
+  if (pageColor) document.documentElement.style.background = document.body.style.background = pageColor;
+
+  // İpucu OBS'te (yayında görünmesin diye) varsayılan kapalı; OBS tarayıcısı window.obsstudio'yu tanımlar.
+  var inObs = !!window.obsstudio || /\bOBS\//.test(navigator.userAgent);
+  var hintParam = params.get('hint');
+  var hintOn = hintParam === null ? !inObs : hintParam !== '0';
+
+  function showHint(text, seconds) {
+    if (!hintOn) return;
+    clearTimeout(hintTimer);
+    hintBox.textContent = text;
+    hintBox.style.display = 'block';
+    hintTimer = setTimeout(hideHint, seconds * 1000);
+  }
+
+  function hideHint() {
+    clearTimeout(hintTimer);
+    hintBox.style.display = 'none';
+  }
+
+  /// Yazı boyu 1080 satırlık ekrana göredir; sayfanın gerçek yüksekliğinde tam piksele yuvarlanır (keskin yazı).
+  function pixels(size) {
+    return Math.max(8, Math.round(size * (window.innerHeight || 1080) / 1080)) + 'px';
+  }
+
+  /// Sayfa renkli zeminliyse yarı saydam kutu zeminle karışıp chroma key'i bozar; kutu ya tam koyu ya hiç yoktur.
+  function boxColor(percent) {
+    var alpha = Math.max(0, Math.min(100, percent)) / 100;
+    if (pageColor) alpha = alpha > 0 ? 1 : 0;
+    return 'rgba(0, 0, 0, ' + alpha + ')';
+  }
+
+  function apply(style) {
+    style = style || {};
+    lastStyle = style;
+    var size = Number(fixed.size || style.fontSize || 48);
+    if (size > 0) line.style.fontSize = pixels(size);
+    hintBox.style.fontSize = pixels(Math.max(20, Math.round((size > 0 ? size : 48) * 0.6)));
+    var bottom = Number(fixed.bottom || style.bottomPercent);
+    if (bottom >= 0 && bottom <= 85) wrap.style.bottom = hintBox.style.bottom = bottom + '%';
+    var bg = fixed.bg !== null ? Number(fixed.bg) : style.background;
+    if (typeof bg === 'number' && !isNaN(bg)) line.style.background = boxColor(bg);
+    else if (pageColor) line.style.background = boxColor(60);
+    if (typeof style.bold === 'boolean') line.style.fontWeight = style.bold ? '700' : '600';
+    if (TEXT_COLORS[style.textColor]) line.style.color = TEXT_COLORS[style.textColor];
+    if (style.placement) placement = style.placement;
+  }
+
+  function hide() {
+    clearTimeout(timer);
+    line.className = '';
+  }
+
+  function show(text, duration, box) {
+    clearTimeout(timer);
+    if (text) hideHint();
+    line.textContent = text;
+    var cover = box && placement === 'cover' && !fixed.bottom;
+    if (cover) {
+      // Kutu sayfanın tamamına göre yerleşir: kap tüm sayfayı kaplar.
+      wrap.style.top = '0';
+      wrap.style.bottom = '0';
+      line.style.left = ((box.left + box.right) / 2 * 100) + '%';
+      line.style.top = ((box.top + box.bottom) / 2 * 100) + '%';
+      line.style.minWidth = ((box.right - box.left) * 100) + 'vw';
+      line.style.background = 'rgba(0, 0, 0, 0.97)';
+      if (pageColor) line.style.background = '#000';
+    } else {
+      wrap.style.top = '';
+      wrap.style.bottom = '';
+      line.style.left = '';
+      line.style.top = '';
+      line.style.minWidth = '';
+      apply(lastStyle);
+    }
+    line.className = text ? (cover ? 'on cover' : 'on') : '';
+    timer = setTimeout(hide, Math.max(1000, duration || 8000));
+  }
+
+  apply({});
+  window.addEventListener('resize', function () { apply(lastStyle); });
+  showHint(TEXTS.waiting, 12);
+  // "obs" parametresi uygulamaya bunun TV olmadığını söyler; "TV bağlı" sayısına katılmaz.
+  var events = new EventSource('/events?viewer=obs');
+  var everOpen = false;
+  events.onopen = function () { everOpen = true; };
+  events.onerror = function () { if (!everOpen) showHint(TEXTS.offline, 12); };
+  events.addEventListener('style', function (e) { try { apply(JSON.parse(e.data)); } catch (err) {} });
+  events.addEventListener('subtitle', function (e) {
+    try { var d = JSON.parse(e.data); show(d.text, d.duration, d.box); } catch (err) {}
+  });
+  events.addEventListener('clear', hide);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+
+# PSTranslatePlay
+app/.cxx/
+_to_delete/
+dist/
+*.apk
+*.aab
+.DS_Store
+# broken symlinks from the upstream copy (Switch / SwiftPM only, unused on Android)
+third_party/chiaki-ng/switch/res/
+third_party/chiaki-ng/third-party/nanopb/spm_headers/
